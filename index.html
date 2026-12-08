@@ -889,10 +889,10 @@
               // First column is the process/column name
               td.textContent = String(value);
             } else {
-              // Format numeric values to 4 decimal places
+              // Format numeric values to 2 decimal places
               const numericValue = Number(value);
               td.textContent = Number.isFinite(numericValue) ?
-                numericValue.toFixed(4) :
+                numericValue.toFixed(2) :
                 String(value);
             }
             tr.appendChild(td);
@@ -1776,7 +1776,7 @@
             const v = comparisonValues[k]?.[c];
             if (v === null || v === undefined || v === "") return null; // sẽ hiện N/A
             const n = Number(v);
-            return Number.isFinite(n) ? n.toFixed(4) : String(v);
+            return Number.isFinite(n) ? n.toFixed(2) : String(v);
           });
           rows.push([name, ...vals]);
         }
@@ -1885,7 +1885,7 @@
       // SPEC AND REALITY COMPARE
       // Mỗi cột dữ liệu = một cột của bảng; 6 dòng theo thứ tự dưới đây
       // =====================================================
-      const SPEC_REALITY_LABELS = ["規格 Spec", "實際 Reality", "製程 Process", "平均差異 Avg dev", "上限 USL", "下限 LSL"];
+      const SPEC_REALITY_LABELS = ["Spec", "Reality", "Process", "Avg dev", "上限", "下限"];
       const SPEC_REALITY_PROCESS_ROW = 2; // dòng "Process" (tên tiêu đề cột)
 
       function specRealityTitle() {
@@ -1919,7 +1919,7 @@
 
       function formatCompareValue(v) {
         if (v === null || v === undefined || v === "") return "N/A";
-        if (typeof v === "number") return Number.isFinite(v) ? v.toFixed(4) : "N/A";
+        if (typeof v === "number") return Number.isFinite(v) ? v.toFixed(2) : "N/A";
         return String(v);
       }
 
