@@ -288,6 +288,7 @@
             <option>No file</option>
           </select>
         </div>
+        <div class="hint">Ctrl + click vào tiêu đề cột để chọn (bấm lại để bỏ chọn, Esc để bỏ hết). Ctrl+Z: Undo, Ctrl+Y: Redo.</div>
         <div class="table-container">
           <table id="excelGrid">
             <thead>
@@ -320,6 +321,7 @@
               <option value="trending">Trending</option>
               <option value="errorbar">Error Bar</option>
               <option value="comparison">Process Value Comparison</option>
+              <option value="specreality">Spec and Reality Compare</option>
             </select></label><button id="prevChartBtn" disabled>&larr; Previous Column</button><span id="currentColumnLabel">Viewing: Column 1</span><button id="nextChartBtn" disabled>Next Column &rarr;</button>
         </div>
         <div class="export-controls">
@@ -929,6 +931,21 @@
             `Viewing: ${currentSheetName || "Process Value Comparison"}`;
           // Draw comparison table
           drawProcessValueComparison();
+          return;
+        }
+        // ==========================================
+        // SPEC AND REALITY COMPARE MODE
+        // ==========================================
+        if (mode === "specreality") {
+          canvas.style.display = "none";
+          comparisonContainer.style.display = "block";
+          saveSingleBtn.disabled = false;
+          saveAllBtn.disabled = true;
+          prevBtn.disabled = true;
+          nextBtn.disabled = true;
+          document.getElementById("currentColumnLabel").textContent =
+            `Viewing: ${currentSheetName || "Spec and Reality Compare"}`;
+          drawSpecRealityTable();
           return;
         }
         // ==========================================
@@ -1725,6 +1742,12 @@
           return;
         }
 
+        // Spec and Reality Compare: cũng xuất bảng thành ảnh
+        if (mode === "specreality") {
+          saveSpecRealityImage();
+          return;
+        }
+
         // Gaussian / Trending / Error Bar: lấy ảnh từ canvas của Chart.js
         if (!currentChart) return;
         const canvas = document.getElementById("myChart");
@@ -1856,6 +1879,194 @@
         downloadURI(
           canvas.toDataURL("image/png"),
           safeFileName(currentSheetName || "Process") + "_Process_Value_Comparison.png"
+        );
+      }
+
+      // =====================================================
+      // SPEC AND REALITY COMPARE
+      // Mỗi cột dữ liệu = một cột của bảng; 6 dòng theo thứ tự dưới đây
+      // =====================================================
+      const SPEC_REALITY_LABELS = ["規格 Spec", "實際 Reality", "製程 Process", "平均差異 Avg dev", "上限 USL", "下限 LSL"];
+      const SPEC_REALITY_PROCESS_ROW = 2; // dòng "Process" (tên tiêu đề cột)
+
+      function specRealityTitle() {
+        return currentSheetName ?
+          `${currentSheetName} - Spec and Reality Compare` :
+          "Spec and Reality Compare";
+      }
+
+      // Trả về mảng, mỗi phần tử là 1 cột: [Spec, Reality, Process, Avg dev, 上限, 下限]
+      function buildSpecRealityData() {
+        const diff = (a, b) => (a !== null && b !== null ? a - b : null);
+        const cols = [];
+        for (let c = 0; c < colCount; c++) {
+          const name = headerRow.cells[c + 1]?.textContent.trim() || `Column ${c + 1}`;
+          const spec = parseSpecValue("rowSpec", c);
+          const usl = parseSpecValue("rowUSL", c);
+          const lsl = parseSpecValue("rowLSL", c);
+          const stats = getColumnStats(c);
+          const reality = stats ? stats.mean : null; // AVG thực tế tính từ dữ liệu trong bảng
+          cols.push([
+            spec, // Spec
+            reality, // Reality
+            name, // Process
+            diff(reality, spec), // Avg dev = AVG - Spec
+            diff(usl, spec), // 上限 = USL - Spec
+            diff(lsl, spec), // 下限 = LSL - Spec
+          ]);
+        }
+        return cols;
+      }
+
+      function formatCompareValue(v) {
+        if (v === null || v === undefined || v === "") return "N/A";
+        if (typeof v === "number") return Number.isFinite(v) ? v.toFixed(4) : "N/A";
+        return String(v);
+      }
+
+      function drawSpecRealityTable() {
+        if (currentChart) {
+          currentChart.destroy();
+          currentChart = null;
+        }
+        const container = document.getElementById("comparisonContainer");
+        container.innerHTML = "";
+
+        const title = document.createElement("div");
+        title.className = "comparison-title";
+        title.textContent = specRealityTitle();
+        container.appendChild(title);
+
+        const cols = buildSpecRealityData();
+        const table = document.createElement("table");
+        table.className = "comparison-table";
+        const tbody = document.createElement("tbody");
+
+        SPEC_REALITY_LABELS.forEach((label, r) => {
+          const tr = document.createElement("tr");
+          const th = document.createElement("td");
+          th.textContent = label;
+          tr.appendChild(th);
+          cols.forEach((col) => {
+            const td = document.createElement("td");
+            const v = col[r];
+            td.textContent = formatCompareValue(v);
+            if (v === null || v === undefined || v === "") td.className = "no-data";
+            tr.appendChild(td);
+          });
+          if (r === SPEC_REALITY_PROCESS_ROW) {
+            Array.from(tr.cells).forEach((td) => {
+              td.style.background = "#f3f3f3";
+              td.style.fontWeight = "600";
+            });
+          }
+          tbody.appendChild(tr);
+        });
+
+        table.appendChild(tbody);
+        container.appendChild(table);
+      }
+
+      // Vẽ bảng Spec and Reality Compare lên canvas ẩn rồi xuất PNG (đủ mọi cột)
+      function saveSpecRealityImage() {
+        const cols = buildSpecRealityData();
+        const titleText = specRealityTitle();
+        const FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+        const pad = 20;
+        const titleH = 50;
+        const rowH = 36;
+        const cellPad = 15;
+        const rowCountImg = SPEC_REALITY_LABELS.length;
+
+        // Đo độ rộng: cột nhãn và từng cột dữ liệu
+        const measure = document.createElement("canvas").getContext("2d");
+        measure.font = `bold 14px ${FONT}`;
+        const labelW = Math.max(
+          110,
+          ...SPEC_REALITY_LABELS.map((l) => measure.measureText(l).width + cellPad * 2)
+        );
+        const colW = cols.map((col) => {
+          let w = 110;
+          col.forEach((v, r) => {
+            measure.font = `${r === SPEC_REALITY_PROCESS_ROW ? "bold " : ""}14px ${FONT}`;
+            w = Math.max(w, measure.measureText(formatCompareValue(v)).width + cellPad * 2);
+          });
+          return w;
+        });
+
+        measure.font = `bold 18px ${FONT}`;
+        const titleW = measure.measureText(titleText).width;
+        const tableW = labelW + colW.reduce((a, b) => a + b, 0);
+        const tableH = rowCountImg * rowH;
+        const innerW = Math.max(tableW, titleW);
+        const W = innerW + pad * 2;
+        const H = titleH + tableH + pad * 2;
+
+        // Giữ ảnh nét nhưng không vượt giới hạn canvas của trình duyệt
+        let scale = 2;
+        while (Math.max(W, H) * scale > 16000 && scale > 1) scale -= 0.5;
+
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(W * scale);
+        canvas.height = Math.round(H * scale);
+        const ctx = canvas.getContext("2d");
+        ctx.scale(scale, scale);
+
+        // Nền trắng
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, W, H);
+
+        // Tiêu đề
+        ctx.fillStyle = "#333333";
+        ctx.font = `bold 18px ${FONT}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(titleText, W / 2, pad + titleH / 2);
+
+        // Bảng (căn giữa nếu tiêu đề rộng hơn bảng)
+        const x0 = pad + (innerW - tableW) / 2;
+        const y0 = pad + titleH;
+        ctx.strokeStyle = "#dddddd";
+        ctx.lineWidth = 1;
+
+        for (let r = 0; r < rowCountImg; r++) {
+          const y = y0 + r * rowH;
+          let x = x0;
+          for (let c = 0; c <= cols.length; c++) {
+            const w = c === 0 ? labelW : colW[c - 1];
+            const isLabel = c === 0;
+            const isProcess = r === SPEC_REALITY_PROCESS_ROW;
+
+            // Nền: nhãn xám nhạt, dòng Process xám, còn lại trắng
+            if (isProcess) ctx.fillStyle = "#f3f3f3";
+            else if (isLabel) ctx.fillStyle = "#f9f9f9";
+            else ctx.fillStyle = "#ffffff";
+            ctx.fillRect(x, y, w, rowH);
+            ctx.strokeRect(x + 0.5, y + 0.5, w, rowH);
+
+            // Chữ
+            let text, color;
+            if (isLabel) {
+              text = SPEC_REALITY_LABELS[r];
+              color = "#333333";
+            } else {
+              const v = cols[c - 1][r];
+              text = formatCompareValue(v);
+              color = text === "N/A" ? "#999999" : "#222222";
+            }
+            ctx.fillStyle = color;
+            ctx.font = `${isLabel || isProcess ? "bold " : ""}14px ${FONT}`;
+            ctx.textAlign = isLabel ? "left" : "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(text, isLabel ? x + cellPad : x + w / 2, y + rowH / 2);
+
+            x += w;
+          }
+        }
+
+        downloadURI(
+          canvas.toDataURL("image/png"),
+          safeFileName(currentSheetName || "Process") + "_Spec_and_Reality_Compare.png"
         );
       }
 
