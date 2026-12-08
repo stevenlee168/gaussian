@@ -257,6 +257,23 @@
         color: #999;
       }
 
+      /* Cột được chọn bằng Ctrl + click */
+      th.col-selected {
+        background-color: #ffd6d6;
+        color: #a40000;
+        box-shadow: inset 0 -3px 0 #d93025;
+      }
+
+      td.col-selected {
+        background-color: #ffecec;
+      }
+
+      .hint {
+        font-size: 12px;
+        color: #777;
+        margin-top: -5px;
+      }
+
     </style>
   </head>
 
@@ -267,10 +284,11 @@
     <div class="container">
       <div class="sidebar">
         <div class="controls">
-          <button id="addColBtn" class="primary">+ Add Column</button><button id="addRowBtn">+ Add Data Row</button><button id="clearBtn">Clear All</button><button id="importExcelBtn">📂 Import Excel</button><select id="sheetSelect" disabled>
+          <button id="addColBtn" class="primary">+ Add Column</button><button id="addRowBtn">+ Add Data Row</button><button id="clearColBtn" disabled title="Ctrl + click vào tiêu đề cột để chọn">🗑 Clear Column</button><button id="clearBtn">Clear All</button><button id="undoBtn" disabled title="Ctrl + Z">↶ Undo</button><button id="redoBtn" disabled title="Ctrl + Y">↷ Redo</button><button id="importExcelBtn">📂 Import Excel</button><select id="sheetSelect" disabled>
             <option>No file</option>
           </select>
         </div>
+        <div class="hint">Ctrl + click vào tiêu đề cột để chọn (bấm lại để bỏ chọn, Esc để bỏ hết). Ctrl+Z: Undo, Ctrl+Y: Redo.</div>
         <div class="table-container">
           <table id="excelGrid">
             <thead>
@@ -329,6 +347,13 @@
       let colCount = 1;
       let activeColumnIndex = 0;
       let workbook = null;
+      // Các cột đang được chọn (Ctrl + click), lưu theo chỉ số 0-based
+      const selectedCols = new Set();
+      // Lịch sử Undo/Redo
+      const MAX_HISTORY = 100;
+      let stateLog = []; // mảng chuỗi JSON của từng trạng thái
+      let stateIndex = -1; // vị trí trạng thái hiện tại trong stateLog
+      let isRestoring = false; // true khi đang khôi phục trạng thái (không ghi lịch sử)
       // Hidden file selector
       const excelFileInput = document.createElement("input");
       excelFileInput.type = "file";
@@ -381,10 +406,13 @@
         currentHeaders.forEach((th) => {
           th.removeEventListener("input", updateChart);
           th.addEventListener("input", updateChart);
+          th.removeEventListener("blur", commitState);
+          th.addEventListener("blur", commitState);
         });
       }
 
       function initGrid() {
+        selectedCols.clear();
         gridBody.innerHTML = "";
         rowCount = 0;
         document.getElementById("rowSpec").innerHTML = '<td class="row-index">SPEC</td>';
@@ -413,6 +441,7 @@
           createCell(tr);
         }
         gridBody.appendChild(tr);
+        if (selectedCols.size) refreshSelectionStyles();
       }
 
       function createCell(row) {
@@ -423,6 +452,7 @@
           const text = this.textContent.trim();
           if (text !== "") this.textContent = format2Decimals(text);
           updateChart();
+          commitState();
         });
         td.addEventListener("paste", handlePaste);
         row.appendChild(td);
@@ -437,6 +467,7 @@
           const text = this.textContent.trim();
           if (text !== "") this.textContent = format2Decimals(text);
           updateChart();
+          commitState();
         });
         td.addEventListener("paste", handlePaste);
         row.appendChild(td);
@@ -535,6 +566,7 @@
           });
           activeColumnIndex = startCol - 1;
           updateChart();
+          commitState();
           return;
         }
         //=========================================================
@@ -553,6 +585,7 @@
           });
         });
         updateChart();
+        commitState();
       }
 
       function getColumnStats(colIndex) {
@@ -785,6 +818,7 @@
         });
         bindHeaderInput();
         updateChart();
+        commitState();
       }
 
       function drawProcessValueComparison() {
@@ -1473,6 +1507,193 @@
         });
       }
 
+      // =====================================================
+      // CHỌN CỘT (Ctrl + click) / XÓA CỘT / UNDO / REDO
+      // =====================================================
+
+      // Tô màu các cột đang chọn và cập nhật nút Clear Column
+      function refreshSelectionStyles() {
+        document.querySelectorAll(".col-selected").forEach((el) => el.classList.remove("col-selected"));
+        selectedCols.forEach((idx) => {
+          const th = headerRow.cells[idx + 1];
+          if (th) th.classList.add("col-selected");
+          document.querySelectorAll("#gridBody tr, #gridFoot tr").forEach((tr) => {
+            const td = tr.cells[idx + 1];
+            if (td) td.classList.add("col-selected");
+          });
+        });
+        const btn = document.getElementById("clearColBtn");
+        btn.disabled = selectedCols.size === 0;
+        btn.textContent = selectedCols.size ?
+          `🗑 Clear Column (${selectedCols.size})` :
+          "🗑 Clear Column";
+      }
+
+      // Chụp toàn bộ trạng thái hiện tại của bảng
+      function captureState() {
+        const rowTexts = (tr) => Array.from(tr.cells).slice(1).map((td) => td.textContent);
+        return {
+          headers: Array.from(headerRow.querySelectorAll(".col-header")).map((th) => th.textContent),
+          body: Array.from(gridBody.rows).map(rowTexts),
+          spec: rowTexts(document.getElementById("rowSpec")),
+          lsl: rowTexts(document.getElementById("rowLSL")),
+          usl: rowTexts(document.getElementById("rowUSL")),
+          comparison: JSON.parse(JSON.stringify(comparisonValues)),
+          sheetName: currentSheetName,
+        };
+      }
+
+      // Dựng lại bảng từ một trạng thái đã chụp
+      function applyState(s) {
+        isRestoring = true;
+        try {
+          selectedCols.clear();
+          headerRow.innerHTML = '<th class="row-index">#</th>';
+          s.headers.forEach((h) => {
+            const th = document.createElement("th");
+            th.className = "col-header";
+            th.contentEditable = true;
+            th.textContent = h;
+            headerRow.appendChild(th);
+          });
+          colCount = s.headers.length;
+          gridBody.innerHTML = "";
+          rowCount = 0;
+          document.getElementById("rowSpec").innerHTML = '<td class="row-index">SPEC</td>';
+          document.getElementById("rowLSL").innerHTML = '<td class="row-index">LSL</td>';
+          document.getElementById("rowUSL").innerHTML = '<td class="row-index">USL</td>';
+          s.body.forEach((rowVals) => {
+            addDataRow();
+            const tr = gridBody.rows[gridBody.rows.length - 1];
+            rowVals.forEach((v, c) => {
+              if (tr.cells[c + 1]) tr.cells[c + 1].textContent = v;
+            });
+          });
+          [
+            ["rowSpec", s.spec],
+            ["rowLSL", s.lsl],
+            ["rowUSL", s.usl],
+          ].forEach(([id, vals]) => {
+            for (let c = 0; c < colCount; c++) createSpecCell(id);
+            const tr = document.getElementById(id);
+            vals.forEach((v, c) => {
+              if (tr.cells[c + 1]) tr.cells[c + 1].textContent = v;
+            });
+          });
+          comparisonValues = JSON.parse(JSON.stringify(s.comparison));
+          currentSheetName = s.sheetName;
+          if (activeColumnIndex >= colCount) activeColumnIndex = colCount - 1;
+          if (activeColumnIndex < 0) activeColumnIndex = 0;
+          bindHeaderInput();
+          refreshSelectionStyles();
+          updateChart();
+        } finally {
+          isRestoring = false;
+        }
+      }
+
+      function updateHistoryButtons() {
+        document.getElementById("undoBtn").disabled = stateIndex <= 0;
+        document.getElementById("redoBtn").disabled = stateIndex >= stateLog.length - 1;
+      }
+
+      // Ghi trạng thái hiện tại vào lịch sử (bỏ qua nếu không có gì thay đổi)
+      function commitState() {
+        if (isRestoring) return;
+        const json = JSON.stringify(captureState());
+        if (stateIndex >= 0 && stateLog[stateIndex] === json) return;
+        stateLog = stateLog.slice(0, stateIndex + 1); // bỏ nhánh redo cũ
+        stateLog.push(json);
+        if (stateLog.length > MAX_HISTORY) stateLog.shift();
+        stateIndex = stateLog.length - 1;
+        updateHistoryButtons();
+      }
+
+      function undo() {
+        if (stateIndex <= 0) return;
+        stateIndex--;
+        applyState(JSON.parse(stateLog[stateIndex]));
+        updateHistoryButtons();
+      }
+
+      function redo() {
+        if (stateIndex >= stateLog.length - 1) return;
+        stateIndex++;
+        applyState(JSON.parse(stateLog[stateIndex]));
+        updateHistoryButtons();
+      }
+
+      // Xóa các cột đang được chọn
+      function deleteSelectedColumns() {
+        if (selectedCols.size === 0) return;
+        const snap = captureState();
+        const keep = (_, i) => !selectedCols.has(i);
+        const next = {
+          headers: snap.headers.filter(keep),
+          body: snap.body.map((r) => r.filter(keep)),
+          spec: snap.spec.filter(keep),
+          lsl: snap.lsl.filter(keep),
+          usl: snap.usl.filter(keep),
+          comparison: {},
+          sheetName: snap.sheetName,
+        };
+        Object.keys(snap.comparison).forEach((k) => {
+          const v = snap.comparison[k];
+          next.comparison[k] = Array.isArray(v) ? v.filter(keep) : v;
+        });
+        // Nếu xóa hết mọi cột thì giữ lại 1 cột trống
+        if (next.headers.length === 0) {
+          next.headers = ["Column 1"];
+          next.body = snap.body.map(() => [""]);
+          next.spec = [""];
+          next.lsl = [""];
+          next.usl = [""];
+          next.comparison = {
+            SPEC: [],
+            AVG: [],
+            MIN: [],
+            MAX: []
+          };
+        }
+        applyState(next);
+        commitState();
+      }
+
+      // Ctrl (hoặc Cmd trên Mac) + click vào tiêu đề cột để chọn / bỏ chọn
+      headerRow.addEventListener("mousedown", (e) => {
+        if (!(e.ctrlKey || e.metaKey)) return;
+        const th = e.target.closest("th.col-header");
+        if (!th) return;
+        e.preventDefault(); // không đặt con trỏ soạn thảo vào tiêu đề
+        const idx = th.cellIndex - 1;
+        if (selectedCols.has(idx)) selectedCols.delete(idx);
+        else selectedCols.add(idx);
+        refreshSelectionStyles();
+      });
+
+      // Ghi nốt ô đang gõ dở (nếu có) trước khi undo/redo
+      function flushEditing() {
+        const a = document.activeElement;
+        if (a && a.isContentEditable) a.blur();
+      }
+
+      document.addEventListener("keydown", (e) => {
+        const mod = e.ctrlKey || e.metaKey;
+        const key = e.key.toLowerCase();
+        if (mod && key === "z" && !e.shiftKey) {
+          e.preventDefault();
+          flushEditing();
+          undo();
+        } else if (mod && (key === "y" || (key === "z" && e.shiftKey))) {
+          e.preventDefault();
+          flushEditing();
+          redo();
+        } else if (e.key === "Escape" && selectedCols.size) {
+          selectedCols.clear();
+          refreshSelectionStyles();
+        }
+      });
+
       function downloadURI(uri, name) {
         const link = document.createElement("a");
         link.download = name;
@@ -1670,8 +1891,17 @@
           updateChart();
         }
       });
-      document.getElementById("addRowBtn").addEventListener("click", addDataRow);
-      document.getElementById("addColBtn").addEventListener("click", addColumn);
+      document.getElementById("addRowBtn").addEventListener("click", () => {
+        addDataRow();
+        commitState();
+      });
+      document.getElementById("addColBtn").addEventListener("click", () => {
+        addColumn();
+        commitState();
+      });
+      document.getElementById("clearColBtn").addEventListener("click", deleteSelectedColumns);
+      document.getElementById("undoBtn").addEventListener("click", undo);
+      document.getElementById("redoBtn").addEventListener("click", redo);
       document.getElementById("saveSingleBtn").addEventListener("click", saveCurrentChart);
       document.getElementById("saveAllBtn").addEventListener("click", saveAllCharts);
       document.getElementById("clearBtn").addEventListener("click", () => {
@@ -1688,6 +1918,7 @@
         };
         currentSheetName = "";
         initGrid();
+        commitState();
       });
       document.getElementById("importExcelBtn").addEventListener("click", () => {
         excelFileInput.click();
@@ -1702,6 +1933,7 @@
         loadSheet(this.value);
       });
       initGrid();
+      commitState(); // trạng thái ban đầu, mốc để Undo quay về
       document.getElementById("chartMode").addEventListener("change", updateChart);
 
     </script>
