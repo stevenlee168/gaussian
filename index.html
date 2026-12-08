@@ -14,7 +14,7 @@
         background-color: #f5f5f7;
         display: flex;
         flex-direction: column;
-        height: 92vh;
+        height: calc(100vh - 40px); /* cố định: trừ margin 20px trên + dưới */
       }
 
       .header {
@@ -118,6 +118,8 @@
 
       .chart-window {
         flex: 1.7;
+        min-width: 0; /* không để nội dung bên trong làm rộng khung */
+        min-height: 0;
         background: white;
         padding: 20px;
         border-radius: 8px;
@@ -145,10 +147,11 @@
       }
 
       .chart-container {
-        flex: 1;
+        flex: 1 1 0; /* kích thước do khung quyết định, không phụ thuộc nội dung */
         position: relative;
         min-height: 350px;
         padding: 0 15px 75px 15px;
+        overflow: hidden;
       }
 
       .controls {
@@ -203,8 +206,11 @@
 
       #comparisonContainer {
         display: none;
-        width: 100%;
-        height: 100%;
+        position: absolute; /* nằm trong khung cố định, bảng dài/rộng thì cuộn bên trong */
+        top: 0;
+        left: 15px;
+        right: 15px;
+        bottom: 0;
         overflow: auto;
         padding: 10px 15px;
         box-sizing: border-box;
@@ -288,6 +294,7 @@
             <option>No file</option>
           </select>
         </div>
+        <!-- <div class="hint">Ctrl + click vào tiêu đề cột để chọn (bấm lại để bỏ chọn, Esc để bỏ hết). Ctrl+Z: Undo, Ctrl+Y: Redo.</div> -->
         <div class="table-container">
           <table id="excelGrid">
             <thead>
@@ -354,6 +361,7 @@
       let stateLog = []; // mảng chuỗi JSON của từng trạng thái
       let stateIndex = -1; // vị trí trạng thái hiện tại trong stateLog
       let isRestoring = false; // true khi đang khôi phục trạng thái (không ghi lịch sử)
+      let tableRenderKind = ""; // bảng đang hiển thị ("comparison" / "specreality"), để giữ vị trí cuộn
       // Hidden file selector
       const excelFileInput = document.createElement("input");
       excelFileInput.type = "file";
@@ -833,8 +841,8 @@
         // 3. Hide chart and show comparison table
         canvas.style.display = "none";
         container.style.display = "block";
-        // Clear the previous comparison table
-        container.innerHTML = "";
+        // Clear the previous comparison table (giữ nguyên vị trí cuộn nếu vẽ lại cùng bảng)
+        const scrollPos = clearTableContainer("comparison");
         // 4. Create table title
         const title = document.createElement("div");
         title.className = "comparison-title";
@@ -902,6 +910,7 @@
         // 10. Finish and display the table
         table.appendChild(tbody);
         container.appendChild(table);
+        restoreTableScroll(scrollPos);
       }
 
       function updateChart() {
@@ -952,6 +961,7 @@
         // ==========================================
         canvas.style.display = "block";
         comparisonContainer.style.display = "none";
+        tableRenderKind = "";
         // [SỬA 2] Save Current dùng được ở Gaussian / Trending / Error Bar
         // Save All chỉ dùng ở Gaussian (mỗi cột một ảnh)
         saveSingleBtn.disabled = false;
@@ -1885,7 +1895,34 @@
       // SPEC AND REALITY COMPARE
       // Mỗi cột dữ liệu = một cột của bảng; 6 dòng theo thứ tự dưới đây
       // =====================================================
-      const SPEC_REALITY_LABELS = ["Spec", "Reality", "Process", "Avg dev", "上限", "下限"];
+      // Nhãn: tiếng Anh, xuống dòng (\n), rồi tiếng Hoa, cùng nằm trong 1 ô
+      const SPEC_REALITY_LABELS = [
+        "Spec\n規格",
+        "Reality\n實際",
+        "Process\n製程",
+        "Avg Dev\n平均誤差",
+        "USL\n上限",
+        "LSL\n下限",
+      ];
+
+      // Xóa nội dung bảng và nhớ vị trí cuộn (chỉ giữ khi vẽ lại đúng bảng đó)
+      function clearTableContainer(kind) {
+        const container = document.getElementById("comparisonContainer");
+        const keep = tableRenderKind === kind;
+        const pos = {
+          top: keep ? container.scrollTop : 0,
+          left: keep ? container.scrollLeft : 0
+        };
+        container.innerHTML = "";
+        tableRenderKind = kind;
+        return pos;
+      }
+
+      function restoreTableScroll(pos) {
+        const container = document.getElementById("comparisonContainer");
+        container.scrollTop = pos.top;
+        container.scrollLeft = pos.left;
+      }
       const SPEC_REALITY_PROCESS_ROW = 2; // dòng "Process" (tên tiêu đề cột)
 
       function specRealityTitle() {
@@ -1929,7 +1966,7 @@
           currentChart = null;
         }
         const container = document.getElementById("comparisonContainer");
-        container.innerHTML = "";
+        const scrollPos = clearTableContainer("specreality");
 
         const title = document.createElement("div");
         title.className = "comparison-title";
@@ -1945,6 +1982,7 @@
           const tr = document.createElement("tr");
           const th = document.createElement("td");
           th.textContent = label;
+          th.style.whiteSpace = "pre-line"; // hiển thị xuống dòng giữa tiếng Anh và tiếng Hoa
           tr.appendChild(th);
           cols.forEach((col) => {
             const td = document.createElement("td");
@@ -1964,6 +2002,7 @@
 
         table.appendChild(tbody);
         container.appendChild(table);
+        restoreTableScroll(scrollPos);
       }
 
       // Vẽ bảng Spec and Reality Compare lên canvas ẩn rồi xuất PNG (đủ mọi cột)
@@ -1973,7 +2012,7 @@
         const FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
         const pad = 20;
         const titleH = 50;
-        const rowH = 36;
+        const rowH = 54; // cao hơn để chứa nhãn 2 dòng (Anh + Hoa)
         const cellPad = 15;
         const rowCountImg = SPEC_REALITY_LABELS.length;
 
@@ -1982,7 +2021,8 @@
         measure.font = `bold 14px ${FONT}`;
         const labelW = Math.max(
           110,
-          ...SPEC_REALITY_LABELS.map((l) => measure.measureText(l).width + cellPad * 2)
+          ...SPEC_REALITY_LABELS.map((l) =>
+            Math.max(...l.split("\n").map((t) => measure.measureText(t).width)) + cellPad * 2)
         );
         const colW = cols.map((col) => {
           let w = 110;
@@ -2057,7 +2097,15 @@
             ctx.font = `${isLabel || isProcess ? "bold " : ""}14px ${FONT}`;
             ctx.textAlign = isLabel ? "left" : "center";
             ctx.textBaseline = "middle";
-            ctx.fillText(text, isLabel ? x + cellPad : x + w / 2, y + rowH / 2);
+            if (isLabel) {
+              // Nhãn 2 dòng: tiếng Anh ở trên, tiếng Hoa ở dưới
+              const lines = text.split("\n");
+              const lineH = 18;
+              const startY = y + rowH / 2 - ((lines.length - 1) * lineH) / 2;
+              lines.forEach((ln, i) => ctx.fillText(ln, x + cellPad, startY + i * lineH));
+            } else {
+              ctx.fillText(text, x + w / 2, y + rowH / 2);
+            }
 
             x += w;
           }
