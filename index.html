@@ -885,8 +885,8 @@
           // Hide chart and show comparison table
           canvas.style.display = "none";
           comparisonContainer.style.display = "block";
-          // Disable chart export buttons
-          saveSingleBtn.disabled = true;
+          // [SỬA 1] Cho phép lưu ảnh bảng Comparison; "Save All" thì không dùng
+          saveSingleBtn.disabled = false;
           saveAllBtn.disabled = true;
           // Disable column navigation
           prevBtn.disabled = true;
@@ -903,16 +903,15 @@
         // ==========================================
         canvas.style.display = "block";
         comparisonContainer.style.display = "none";
-        // Chart export is only available for Gaussian mode
-        saveSingleBtn.disabled = mode !== "gaussian";
+        // [SỬA 2] Save Current dùng được ở Gaussian / Trending / Error Bar
+        // Save All chỉ dùng ở Gaussian (mỗi cột một ảnh)
+        saveSingleBtn.disabled = false;
         saveAllBtn.disabled = mode !== "gaussian";
         const headers = Array.from(document.querySelectorAll(".col-header")).map(
           (th) => th.textContent || "Value"
         );
         if (activeColumnIndex >= colCount) activeColumnIndex = colCount - 1;
         if (activeColumnIndex < 0) activeColumnIndex = 0;
-        //const prevBtn = document.getElementById("prevChartBtn");
-        //const nextBtn = document.getElementById("nextChartBtn");
         if (mode === "trending") {
           prevBtn.disabled = true;
           nextBtn.disabled = true;
@@ -935,10 +934,12 @@
         }
         if (mode === "trending") {
           drawTrending(headers);
+          saveSingleBtn.disabled = !currentChart;
           return;
         }
         if (mode === "errorbar") {
           drawErrorBar(headers);
+          saveSingleBtn.disabled = !currentChart;
           return;
         }
         // Gaussian mode
@@ -1002,8 +1003,6 @@
         });
         // 3. Map thresholds into formal bin structures for Chart.js
         const bins = binThresholds.map((threshold, i) => {
-          // const prevThreshold = i === 0 ? threshold - (rangeDelta * 0.1) : binThresholds[i - 1];
-          // const centerValue = (prevThreshold + threshold) / 2;
           const centerValue = threshold;
           let specLabel = "";
           if (i === 5) specLabel = " [LSL]";
@@ -1213,7 +1212,6 @@
               x: {
                 type: "linear",
                 position: "bottom",
-                //title: { display: true, text: 'Measured Values' }
               },
               yFrequency: {
                 type: "linear",
@@ -1484,21 +1482,163 @@
         document.body.removeChild(link);
       }
 
-      function saveCurrentChart() {
-        if (!currentChart) return;
-        const canvas = document.getElementById("myChart");
-        let fileName = document.getElementById("currentColumnLabel").textContent;
-        // Remove "Viewing: "
-        fileName = fileName.replace(/^Viewing:\s*/, "");
-        // Make filename safe
-        fileName = fileName
+      // =====================================================
+      // [SỬA 3] LƯU ẢNH
+      // =====================================================
+
+      // Làm sạch tên file (bỏ ký tự cấm, thay khoảng trắng bằng "_")
+      function safeFileName(name) {
+        return String(name)
           .trim()
           .normalize("NFC")
           .replace(/[\\/:*?"<>|]/g, "_")
           .replace(/[ .]+/g, "_");
-        const dataURL = canvas.toDataURL("image/png");
-        downloadURI(dataURL, fileName + "_Analysis.png");
       }
+
+      // Nút "Save Current Chart": tự chọn cách lưu theo chế độ đang xem
+      function saveCurrentChart() {
+        const mode = document.getElementById("chartMode").value;
+
+        // Process Value Comparison: không có chart, nên tự vẽ bảng ra ảnh
+        if (mode === "comparison") {
+          saveComparisonImage();
+          return;
+        }
+
+        // Gaussian / Trending / Error Bar: lấy ảnh từ canvas của Chart.js
+        if (!currentChart) return;
+        const canvas = document.getElementById("myChart");
+        let fileName = document
+          .getElementById("currentColumnLabel")
+          .textContent.replace(/^Viewing:\s*/, "");
+        fileName = safeFileName(fileName);
+        const suffix =
+          mode === "trending" ? "_Trending.png" :
+          mode === "errorbar" ? "_ErrorBar.png" :
+          "_Analysis.png";
+        downloadURI(canvas.toDataURL("image/png"), fileName + suffix);
+      }
+
+      // Vẽ toàn bộ bảng Comparison lên canvas ẩn rồi xuất PNG
+      // (đủ mọi dòng từ trên xuống dưới, không phụ thuộc thanh cuộn)
+      function saveComparisonImage() {
+        const headers = ["Column Name", "SPEC", "AVG", "MIN", "MAX"];
+        const keys = ["SPEC", "AVG", "MIN", "MAX"];
+
+        // Bước 1: gom dữ liệu thành mảng rows (giống bảng trên màn hình)
+        const rows = [];
+        for (let c = 0; c < colCount; c++) {
+          const name =
+            headerRow.cells[c + 1]?.textContent.trim() || `Column ${c + 1}`;
+          const vals = keys.map((k) => {
+            const v = comparisonValues[k]?.[c];
+            if (v === null || v === undefined || v === "") return null; // sẽ hiện N/A
+            const n = Number(v);
+            return Number.isFinite(n) ? n.toFixed(4) : String(v);
+          });
+          rows.push([name, ...vals]);
+        }
+
+        const titleText = currentSheetName
+          ? `${currentSheetName} - Process Value Comparison`
+          : "Process Value Comparison";
+
+        const FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+        const pad = 20;      // lề ngoài của ảnh
+        const titleH = 50;   // chiều cao vùng tiêu đề
+        const rowH = 36;     // chiều cao mỗi dòng
+        const cellPad = 15;  // lề trái/phải trong ô
+
+        // Bước 2: đo chữ để biết mỗi cột cần rộng bao nhiêu
+        const measure = document.createElement("canvas").getContext("2d");
+        const colW = headers.map((h, i) => {
+          measure.font = `bold 14px ${FONT}`;
+          let w = measure.measureText(h).width;
+          rows.forEach((r) => {
+            measure.font = `${i === 0 ? "bold " : ""}14px ${FONT}`;
+            w = Math.max(w, measure.measureText(r[i] === null ? "N/A" : r[i]).width);
+          });
+          return Math.max(w + cellPad * 2, i === 0 ? 160 : 110);
+        });
+
+        // Bước 3: tính kích thước ảnh theo số dòng thực tế
+        const tableW = colW.reduce((a, b) => a + b, 0);
+        const tableH = (rows.length + 1) * rowH; // +1 cho dòng tiêu đề cột
+        const W = tableW + pad * 2;
+        const H = titleH + tableH + pad * 2;
+
+        // Độ nét x2, tự giảm nếu bảng quá dài (trình duyệt giới hạn canvas)
+        let scale = 2;
+        while (H * scale > 16000 && scale > 1) scale -= 0.5;
+
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(W * scale);
+        canvas.height = Math.round(H * scale);
+        const ctx = canvas.getContext("2d");
+        ctx.scale(scale, scale);
+
+        // Bước 4: nền trắng
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, W, H);
+
+        // Bước 5: tiêu đề
+        ctx.fillStyle = "#333333";
+        ctx.font = `bold 18px ${FONT}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(titleText, W / 2, pad + titleH / 2);
+
+        // Bước 6: vẽ từng ô (nền, viền, chữ)
+        const x0 = pad;
+        const y0 = pad + titleH;
+        ctx.strokeStyle = "#dddddd";
+        ctx.lineWidth = 1;
+
+        for (let r = 0; r <= rows.length; r++) {
+          const y = y0 + r * rowH;
+          let x = x0;
+          for (let c = 0; c < headers.length; c++) {
+            const w = colW[c];
+
+            // Màu nền: dòng tiêu đề xám, cột đầu xám nhạt, còn lại trắng
+            if (r === 0) ctx.fillStyle = "#f3f3f3";
+            else if (c === 0) ctx.fillStyle = "#f9f9f9";
+            else ctx.fillStyle = "#ffffff";
+            ctx.fillRect(x, y, w, rowH);
+            ctx.strokeRect(x + 0.5, y + 0.5, w, rowH);
+
+            // Nội dung chữ
+            let text, color, bold;
+            if (r === 0) {
+              text = headers[c];
+              color = "#333333";
+              bold = true;
+            } else {
+              const v = rows[r - 1][c];
+              text = v === null ? "N/A" : v;
+              color = v === null ? "#999999" : "#222222";
+              bold = c === 0;
+            }
+            const align = c === 0 && r > 0 ? "left" : "center";
+
+            ctx.fillStyle = color;
+            ctx.font = `${bold ? "bold " : ""}14px ${FONT}`;
+            ctx.textAlign = align;
+            ctx.textBaseline = "middle";
+            const tx = align === "left" ? x + cellPad : x + w / 2;
+            ctx.fillText(text, tx, y + rowH / 2);
+
+            x += w;
+          }
+        }
+
+        // Bước 7: tải file PNG
+        downloadURI(
+          canvas.toDataURL("image/png"),
+          safeFileName(currentSheetName || "Process") + "_Process_Value_Comparison.png"
+        );
+      }
+
       async function saveAllCharts() {
         const headers = Array.from(document.querySelectorAll(".col-header")).map(
           (th) => th.textContent.trim() || "Column"
@@ -1511,13 +1651,7 @@
           updateChart();
           await new Promise((resolve) => setTimeout(resolve, 100));
           const canvas = document.getElementById("myChart");
-          //const cleanFileName = `${headers[i].replace(/[^a-z0-9]/gi, '_')}_Analysis.png`;
-          const cleanFileName =
-            headers[i]
-            .trim()
-            .normalize("NFC")
-            .replace(/[\\/:*?"<>|]/g, "_")
-            .replace(/[ .]+/g, "_") + "_Analysis.png";
+          const cleanFileName = safeFileName(headers[i]) + "_Analysis.png";
           const dataURL = canvas.toDataURL("image/png");
           downloadURI(dataURL, cleanFileName);
         }
